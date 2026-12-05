@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-05
+
+### Fixed
+
+- **SARIF artifact paths are now relative to the repository root.** 0.2.0 made
+  them relative to the scanned project. Those are the same thing only when the
+  project *is* the repository; when the scan targets a subdirectory of a
+  checkout (CI scanning `examples/`, a package in a monorepo) the resulting URI
+  pointed at a file that does not exist at that path, and GitHub Code Scanning
+  showed the alert with no file attached to it. The formatter now looks for the
+  nearest `.git` and resolves against that, falling back to the project root
+  when there is no repository.
+
 ## [0.2.0] - 2026-12-05
 
 ### Fixed
