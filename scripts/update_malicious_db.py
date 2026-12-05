@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import importlib.util
 import json
 import subprocess
 import sys
@@ -194,7 +195,43 @@ def render(npm_versions: dict[str, set[str]], reference: dict[str, str], today: 
         lines.append(f"    {name!r},\n")
     lines.append("}\n\n")
     lines.append(f'DB_VERSION = "{today}"\n')
-    return "".join(lines)
+    return ruff_format("".join(lines))
+
+
+def ruff_format(source: str) -> str:
+    """Run the project's Ruff settings over the generated module.
+
+    CI enforces ``ruff format --check`` on ``src/``, so the generator has to
+    emit exactly what Ruff wants. Formatting here, instead of leaving it to
+    whoever commits, keeps the module reproducible byte for byte.
+    """
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-m", "ruff", "format", "--stdin-filename", str(OUTPUT), "-"],
+            input=source,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=REPO_ROOT,
+        )
+    except OSError:
+        return source
+    if completed.returncode != 0:
+        raise SystemExit(f"ruff format failed on the generated module:\n{completed.stderr}")
+    return completed.stdout
+
+
+def committed_data() -> tuple[dict[str, set[str]], dict[str, str]]:
+    """Import the committed module and return its two mappings."""
+    spec = importlib.util.spec_from_file_location("lockfile_lint_malicious_db_committed", OUTPUT)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"cannot import {OUTPUT}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return (
+        {k: set(v) for k, v in module.KNOWN_MALICIOUS.items()},
+        dict(module.ADVISORY_REF),
+    )
 
 
 def main() -> int:
@@ -202,7 +239,12 @@ def main() -> int:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="compare the on-disk module with a fresh render instead of writing",
+        help="exit 1 if the committed database differs from the live sources",
+    )
+    parser.add_argument(
+        "--date",
+        default=None,
+        help="stamp to record as the database version (default: today, ISO date)",
     )
     args = parser.parse_args()
 
@@ -223,24 +265,18 @@ def main() -> int:
             f"{sum(len(npm_versions[n]) for n in tanstack)} versions (expected 42 / 84)"
         )
 
-    today = datetime.date.today().isoformat()
-    rendered = render(npm_versions, reference, today)
-
     if args.check:
-        on_disk = OUTPUT.read_text(encoding="utf-8")
-        # Ignore the generation date: only the data has to match.
-        strip_date = lambda text: "\n".join(  # noqa: E731
-            line
-            for line in text.splitlines()
-            if not line.startswith(("DB_VERSION", "Database generated"))
-        )
-        if strip_date(on_disk) != strip_date(rendered):
+        # Compare data, not text: the committed module is Ruff-formatted and
+        # carries the day it was generated, neither of which is a data change.
+        on_disk_versions, on_disk_reference = committed_data()
+        if on_disk_versions != npm_versions or on_disk_reference != reference:
             print(f"STALE: {OUTPUT} differs from the current advisory data")
             return 1
         print("up to date")
         return 0
 
-    OUTPUT.write_text(rendered, encoding="utf-8", newline="\n")
+    today = args.date or datetime.date.today().isoformat()
+    OUTPUT.write_text(render(npm_versions, reference, today), encoding="utf-8", newline="\n")
     print(f"wrote {OUTPUT}")
     return 0
 
