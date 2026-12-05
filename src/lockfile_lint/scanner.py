@@ -119,7 +119,11 @@ class Scanner:
             if not match:
                 continue
             name, version = match.groups()
-            resolution = info.get("resolution", {})
+            # pnpm v6+ appends resolved peers to the id: /pkg@1.2.3(react@19.0.0).
+            # They are not part of the version, and leaving them in made every
+            # exact-version comparison miss.
+            version = version.split("(", 1)[0]
+            resolution = info.get("resolution", {}) or {}
             entry = PackageEntry(
                 name=name,
                 version=version,

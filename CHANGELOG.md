@@ -8,6 +8,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **pnpm v6+ identifiers with resolved peers were never matched.** pnpm writes
+  package ids like `/pkg@1.2.3(react@19.1.0)`; the peer suffix was kept as part
+  of the version, so no exact-version comparison could succeed for such an
+  entry. A malicious pin on any package that has a peer dependency - which
+  includes every React-facing library - scanned clean.
 - **The malicious-package rule now matches real advisory data.** In 0.1.0 the
   `@tanstack/*` entries carried package names and version numbers that do not
   exist in [GHSA-g7cv-rxg3-hmpx](https://github.com/advisories/GHSA-g7cv-rxg3-hmpx):
