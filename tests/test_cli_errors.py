@@ -5,6 +5,8 @@ import json
 import pytest
 
 from lockfile_lint.cli import main
+from lockfile_lint.formatter import RULES
+from lockfile_lint.malicious_db import DB_VERSION
 
 
 @pytest.mark.parametrize("json_output", [False, True], ids=["text", "json"])
@@ -36,6 +38,8 @@ def test_unparseable_lockfile_is_reported_as_failed_scan(
             "findings": [],
             "scanned": 0,
             "errors": [{"path": str(lockfile), "message": "failed to parse lockfile"}],
+            "rules": list(RULES),
+            "db_version": DB_VERSION,
         }
     else:
         assert "scanned 0 lockfile(s)" in output.out
