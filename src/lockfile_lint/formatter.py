@@ -60,6 +60,27 @@ def _sarif_level(severity: str) -> str:
     return {"critical": "error", "warning": "warning"}.get(severity, "note")
 
 
+def repository_root(start: Path) -> Path | None:
+    """Return the root of the working copy containing ``start``, if there is one."""
+    current = start.resolve()
+    for candidate in (current, *current.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def _artifact_uri(finding: dict) -> str:
+    """Path of the finding's lockfile, relative to the repository root."""
+    path = Path(finding["lockfile"])
+    base = repository_root(Path(finding.get("project_root", path.parent)))
+    if base is None:
+        base = Path(finding.get("project_root") or path.parent)
+    try:
+        return path.resolve().relative_to(base.resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
 def format_sarif(findings: list[dict], *, version: str = __version__) -> dict:
     """Format findings as SARIF v2.1.0 for GitHub Code Scanning.
 
@@ -98,18 +119,17 @@ def format_sarif(findings: list[dict], *, version: str = __version__) -> dict:
         if properties:
             result["properties"] = properties
         if f.get("lockfile"):
-            # Code Scanning drops results whose artifact URI is not inside the
-            # repository root, so the path is made relative to the scanned
-            # project. Absolute paths are only kept when that is impossible.
-            path = Path(f["lockfile"])
-            base = Path(f["project_root"]) if f.get("project_root") else None
-            try:
-                uri = path.relative_to(base).as_posix() if base else path.as_posix()
-            except ValueError:
-                uri = path.as_posix()
+            # Code Scanning resolves artifact URIs against the repository root
+            # and drops results it cannot place, so the path has to be relative
+            # to that root. "The project being scanned" is usually the same
+            # thing, but not when the scan runs in a subdirectory of a checkout
+            # (CI scanning examples/, a monorepo package), so the VCS root wins
+            # when one can be found.
             result["locations"] = [
                 {
-                    "physicalLocation": {"artifactLocation": {"uri": uri}},
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": _artifact_uri(f)},
+                    },
                     "message": {"text": f["message"]},
                 }
             ]
