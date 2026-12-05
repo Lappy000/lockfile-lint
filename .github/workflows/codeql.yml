@@ -1,0 +1,43 @@
+name: Code Scanning
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 4 * * 1"
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  examples:
+    name: Scan the example lockfiles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install .
+
+      - name: Clean example must pass
+        run: lockfile-lint examples/clean --strict
+
+      - name: Compromised example must fail with exit 2 and a SARIF report
+        shell: bash
+        run: |
+          set +e
+          lockfile-lint examples/compromised --strict --format sarif > compromised.sarif
+          code=$?
+          echo "exit code: $code"
+          test "$code" -eq 2
+
+      - name: Upload SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: compromised.sarif
+          category: lockfile-lint-examples

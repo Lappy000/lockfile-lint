@@ -6,58 +6,35 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
+from lockfile_lint.formatter import RULES
+from lockfile_lint.malicious_db import (
+    ADVISORY_REF,
+    DB_VERSION,
+    KNOWN_MALICIOUS,
+    TYPOSQUAT_PACKAGES,
+)
 from lockfile_lint.scanner import ParsedLockfile
 
-# Known malicious packages and patterns (curated list)
-KNOWN_MALICIOUS: dict[str, set[str]] = {
-    # TanStack supply-chain attack (CVE-2026-45321)
-    "@tanstack/config": {"0.15.1", "0.15.2"},
-    "@tanstack/router": {"1.120.2", "1.120.3"},
-    "@tanstack/react-router": {"1.120.2", "1.120.3"},
-    "@tanstack/start": {"1.120.2", "1.120.3"},
-    "@tanstack/react-start": {"1.120.2", "1.120.3"},
-    "@tanstack/query-core": {"5.72.1", "5.72.2"},
-    "@tanstack/react-query": {"5.72.1", "5.72.2"},
-    "@tanstack/vue-query": {"5.72.1", "5.72.2"},
-    "@tanstack/solid-query": {"5.72.1", "5.72.2"},
-    "@tanstack/svelte-query": {"5.72.1", "5.72.2"},
-    "@tanstack/angular-query": {"5.72.1", "5.72.2"},
-    "@tanstack/form-core": {"1.3.1", "1.3.2"},
-    "@tanstack/react-form": {"1.3.1", "1.3.2"},
-    "@tanstack/table-core": {"8.22.1", "8.22.2"},
-    "@tanstack/react-table": {"8.22.1", "8.22.2"},
-    "@tanstack/vue-table": {"8.22.1", "8.22.2"},
-    "@tanstack/virtual-core": {"3.12.1", "3.12.2"},
-    "@tanstack/react-virtual": {"3.12.1", "3.12.2"},
-    # Commonly typosquatted packages
-    "crossenv": {"*"},
-    "cross-env.js": {"*"},
-    "d3.js": {"*"},
-    "fabric-js": {"*"},
-    "ffmepg": {"*"},
-    "gruntcli": {"*"},
-    "http-proxy.js": {"*"},
-    "jquery.js": {"*"},
-    "mariadb": {"*"},
-    "mongose": {"*"},
-    "mssql.js": {"*"},
-    "mssql-node": {"*"},
-    "mysqljs": {"*"},
-    "node-hierarchicalsoftmax": {"*"},
-    "nodecaffe": {"*"},
-    "nodefabric": {"*"},
-    "nodemailer-js": {"*"},
-    "nodesass": {"*"},
-    "nodesqlite": {"*"},
-    "node-tkinter": {"*"},
-    "opencv.js": {"*"},
-    "openssl.js": {"*"},
-    "proxy.js": {"*"},
-    "shadowsock": {"*"},
-    "smb": {"*"},
-    "sqlite.js": {"*"},
-    "sqlserver": {"*"},
-    "tkinter": {"*"},
+__all__ = [
+    "ADVISORY_REF",
+    "DB_VERSION",
+    "KNOWN_MALICIOUS",
+    "RULES",
+    "SCRIPT_SUSPICIOUS_PREFIXES",
+    "SUSPICIOUS_URL_PATTERNS",
+    "TRUSTED_REGISTRIES",
+    "TYPOSQUAT_PACKAGES",
+    "Finding",
+    "RuleEngine",
+    "UnknownRuleError",
+]
+
+# Registries treated as trustworthy unless the project config says otherwise.
+TRUSTED_REGISTRIES: set[str] = {
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+    "npm.pkg.github.com",
+    "registry.npmmirror.com",
 }
 
 # Suspicious URL patterns in resolved fields
@@ -72,14 +49,6 @@ SUSPICIOUS_URL_PATTERNS: list[re.Pattern] = [
     re.compile(r"file://"),
 ]
 
-# Trusted registries
-TRUSTED_REGISTRIES: set[str] = {
-    "registry.npmjs.org",
-    "registry.yarnpkg.com",
-    "npm.pkg.github.com",
-    "registry.npmmirror.com",
-}
-
 # Packages that should never have install scripts
 SCRIPT_SUSPICIOUS_PREFIXES: list[str] = [
     "curl ",
@@ -90,6 +59,10 @@ SCRIPT_SUSPICIOUS_PREFIXES: list[str] = [
     "node -e",
     "python -c",
 ]
+
+
+class UnknownRuleError(ValueError):
+    """Raised when a caller enables a rule that does not exist."""
 
 
 @dataclass
@@ -119,52 +92,72 @@ class RuleEngine:
         self,
         enabled_rules: list[str] | None = None,
         ignore_packages: set[str] | None = None,
+        trusted_registries: set[str] | None = None,
     ):
+        unknown = set(enabled_rules or ()) - set(RULES)
+        if unknown:
+            raise UnknownRuleError(
+                f"unknown rule(s): {', '.join(sorted(unknown))}. "
+                f"Available rules: {', '.join(RULES)}"
+            )
         self.ignore_packages = ignore_packages or set()
-        self._rules: list[tuple[str, Callable]] = [
-            ("malicious-package", self._rule_malicious_package),
-            ("untrusted-registry", self._rule_untrusted_registry),
-            ("missing-integrity", self._rule_missing_integrity),
-            ("suspicious-url", self._rule_suspicious_url),
-            ("git-dependency", self._rule_git_dependency),
-            ("http-registry", self._rule_http_registry),
-            ("mixed-registries", self._rule_mixed_registries),
-            ("empty-version", self._rule_empty_version),
-        ]
-        if enabled_rules:
-            self._rules = [(n, fn) for n, fn in self._rules if n in enabled_rules]
+        self.trusted_registries = TRUSTED_REGISTRIES | set(trusted_registries or ())
+        methods: dict[str, Callable[[ParsedLockfile], list[Finding]]] = {
+            "malicious-package": self._rule_malicious_package,
+            "untrusted-registry": self._rule_untrusted_registry,
+            "missing-integrity": self._rule_missing_integrity,
+            "suspicious-url": self._rule_suspicious_url,
+            "git-dependency": self._rule_git_dependency,
+            "http-registry": self._rule_http_registry,
+            "mixed-registries": self._rule_mixed_registries,
+            "empty-version": self._rule_empty_version,
+        }
+        selected = enabled_rules or list(RULES)
+        self._rules = [(name, methods[name]) for name in selected]
+
+    @property
+    def enabled_rule_names(self) -> list[str]:
+        return [name for name, _ in self._rules]
 
     def run(self, lockfile: ParsedLockfile) -> list[dict]:
         findings: list[Finding] = []
-        for rule_name, rule_fn in self._rules:
-            results = rule_fn(lockfile)
-            findings.extend(results)
+        for _rule_name, rule_fn in self._rules:
+            findings.extend(rule_fn(lockfile))
         return [f.to_dict() for f in findings if f.package not in self.ignore_packages]
 
     def _rule_malicious_package(self, lockfile: ParsedLockfile) -> list[Finding]:
-        """Detect known malicious packages and versions."""
+        """Flag packages whose exact name@version is in the advisory database."""
         findings = []
         for pkg in lockfile.packages:
-            if pkg.name in KNOWN_MALICIOUS:
-                bad_versions = KNOWN_MALICIOUS[pkg.name]
-                if "*" in bad_versions or pkg.version in bad_versions:
-                    findings.append(
-                        Finding(
-                            rule="malicious-package",
-                            severity="critical",
-                            message=f"known malicious package detected: {pkg.name}@{pkg.version}",
-                            package=pkg.name,
-                            version=pkg.version,
-                            details="this package/version is in the known-malicious database",
-                        )
-                    )
+            bad_versions = KNOWN_MALICIOUS.get(pkg.name)
+            if bad_versions is not None:
+                if pkg.version not in bad_versions:
+                    # Affected package, but a release that was never malicious.
+                    continue
+                reference = ADVISORY_REF.get(pkg.name, "curated database")
+                details = f"this exact version is listed as malicious ({reference})"
+            elif pkg.name in TYPOSQUAT_PACKAGES:
+                reference = "curated typosquat denylist"
+                details = "this package name is a known typosquat of a popular package"
+            else:
+                continue
+            findings.append(
+                Finding(
+                    rule="malicious-package",
+                    severity="critical",
+                    message=f"known malicious package detected: {pkg.name}@{pkg.version}",
+                    package=pkg.name,
+                    version=pkg.version,
+                    details=details,
+                )
+            )
         return findings
 
     def _rule_untrusted_registry(self, lockfile: ParsedLockfile) -> list[Finding]:
         """Flag packages resolved from non-standard registries."""
         findings = []
         for pkg in lockfile.packages:
-            if pkg.registry and pkg.registry not in TRUSTED_REGISTRIES:
+            if pkg.registry and pkg.registry not in self.trusted_registries:
                 if not pkg.resolved.startswith("https://github.com"):
                     findings.append(
                         Finding(
@@ -263,8 +256,8 @@ class RuleEngine:
             if pkg.registry:
                 registries.add(pkg.registry)
 
-        trusted_found = registries & TRUSTED_REGISTRIES
-        untrusted_found = registries - TRUSTED_REGISTRIES
+        trusted_found = registries & self.trusted_registries
+        untrusted_found = registries - self.trusted_registries
         if trusted_found and untrusted_found:
             return [
                 Finding(
